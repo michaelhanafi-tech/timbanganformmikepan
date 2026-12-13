@@ -1117,18 +1117,18 @@ function buildSummaryText() {
     const sum = values.reduce((a,b) => a+b, 0);
     if (cat.unit === 'kg') totalKg += sum;
     if (cat.tare) {
-      let totalPacks = 0;
-      lines.push(cat.code + ':');
+      lines.push(cat.code);
+      let entries = 0;
       state[cat.code].forEach(str => {
         const e = splitEntry(str);
         const w = parseNum(e.w);
         if (isNaN(w)) return;
         const pk = parseInt(e.p, 10) || 0;
         const ded = pk * cat.tare / 1000;
-        totalPacks += pk;
-        lines.push('  ' + w.toFixed(2) + ' kg - ' + pk + ' pack x ' + cat.tare + 'g (' + ded.toFixed(3) + ' kg) = ' + (w - ded).toFixed(2) + ' kg');
+        entries++;
+        lines.push(w.toFixed(2) + ' - ' + parseFloat(ded.toFixed(3)) + ' (' + pk + ' pack) = ' + (w - ded).toFixed(2));
       });
-      lines.push('  Total ' + cat.code + ': ' + sum.toFixed(2) + ' kg (' + totalPacks + ' pack dipotong ' + (totalPacks * cat.tare / 1000).toFixed(3) + ' kg)');
+      if (entries > 1) lines.push('= ' + sum.toFixed(2) + ' kg');
     } else {
       const breakdown = values.map(v => v.toFixed(2)).join('+');
       lines.push(cat.code + ' (' + breakdown + ') = ' + sum.toFixed(2) + ' ' + cat.unit);
