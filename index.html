@@ -572,9 +572,9 @@ const CATEGORIES = [
   { code: 'Bone',     short: 'BN',  color: '#8b3a3a', unit: 'g' },
   { code: 'OMG',          short: 'OMG', color: '#a3654f', unit: 'kg' },
   { code: 'OMG (UTUH)',   short: 'OMG', color: '#a3654f', unit: 'kg' },
-  { code: 'Tray Hitam Kecil', short: 'THK', color: '#4a4a4a', unit: 'kg' },
-  { code: 'Tray Putih Kecil', short: 'TPK', color: '#8a7f6b', unit: 'kg' },
-  { code: 'Tray Hitam Besar', short: 'THB', color: '#4a4a4a', unit: 'kg' },
+  { code: 'Tray Hitam Kecil', short: 'THK', color: '#4a4a4a', unit: 'kg', tare: 15 },
+  { code: 'Tray Putih Kecil', short: 'TPK', color: '#8a7f6b', unit: 'kg', tare: 15 },
+  { code: 'Tray Hitam Besar', short: 'THB', color: '#4a4a4a', unit: 'kg', tare: 30 },
   { code: 'Brisket',  short: 'BR',  color: '#8a6b4f', unit: 'kg' },
   { code: 'Brisket (UTUH)', short: 'BR', color: '#8a6b4f', unit: 'kg' },
 ];
@@ -613,8 +613,50 @@ function parseNum(v) {
   return parseFloat(cleaned);
 }
 
+// Tray categories carry a per-pack deduction (grams). Each entry is stored as
+// "weight|packs"; the counted weight is weight minus packs x tare.
+function tareOf(code) {
+  const c = CATEGORIES.find(x => x.code === code);
+  return c && c.tare ? c.tare : 0;
+}
+
+function splitEntry(str) {
+  const parts = String(str == null ? '' : str).split('|');
+  return { w: parts[0] || '', p: parts[1] || '' };
+}
+
+// Net kg values for a category's entries (any array of stored strings)
+function netValues(code, arr) {
+  const tare = tareOf(code);
+  const out = [];
+  (arr || []).forEach(str => {
+    if (!tare) {
+      const v = parseNum(str);
+      if (!isNaN(v)) out.push(v);
+      return;
+    }
+    const e = splitEntry(str);
+    const w = parseNum(e.w);
+    if (isNaN(w)) return;
+    const packs = parseInt(e.p, 10) || 0;
+    out.push(w - packs * tare / 1000);
+  });
+  return out;
+}
+
+function missingPacksCategory() {
+  for (const cat of CATEGORIES) {
+    if (!cat.tare) continue;
+    for (const str of state[cat.code]) {
+      const e = splitEntry(str);
+      if (!isNaN(parseNum(e.w)) && e.p.trim() === '') return cat.code;
+    }
+  }
+  return null;
+}
+
 function catSum(code) {
-  return state[code].map(parseNum).filter(v => !isNaN(v)).reduce((a,b) => a+b, 0);
+  return netValues(code, state[code]).reduce((a,b) => a+b, 0);
 }
 
 function cssId(code) {
@@ -679,6 +721,12 @@ function render() {
     const body = document.createElement('div');
     body.className = 'cat-body' + (openState[cat.code] ? ' open' : '');
 
+    if (cat.tare) {
+      const note = document.createElement('div');
+      note.style.cssText = 'font-size:12px;color:#6b5f4a;margin:0 0 8px;font-family:Georgia,serif;';
+      note.textContent = 'Potong ' + cat.tare + ' g per pack — isi berat total dan jumlah pack';
+      body.appendChild(note);
+    }
     state[cat.code].forEach((val, idx) => {
       const row = document.createElement('div');
       row.className = 'entry-row';
@@ -686,12 +734,30 @@ function render() {
       input.type = 'text';
       input.inputMode = 'decimal';
       input.placeholder = 'Berat ' + cat.unit;
-      input.value = val;
-      // Lightweight update: only touch state + totals, never re-render the whole DOM
-      input.oninput = (e) => {
-        state[cat.code][idx] = e.target.value;
-        refreshTotalsOnly();
-      };
+      let packInput = null;
+      if (cat.tare) {
+        const ent = splitEntry(val);
+        input.value = ent.w;
+        packInput = document.createElement('input');
+        packInput.type = 'text';
+        packInput.inputMode = 'numeric';
+        packInput.placeholder = 'Pack';
+        packInput.style.flex = '0 0 28%';
+        packInput.value = ent.p;
+        const sync = () => {
+          state[cat.code][idx] = input.value + '|' + packInput.value.replace(/[^0-9]/g, '');
+          refreshTotalsOnly();
+        };
+        input.oninput = sync;
+        packInput.oninput = sync;
+      } else {
+        input.value = val;
+        // Lightweight update: only touch state + totals, never re-render the whole DOM
+        input.oninput = (e) => {
+          state[cat.code][idx] = e.target.value;
+          refreshTotalsOnly();
+        };
+      }
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.textContent = '✕';
@@ -701,6 +767,7 @@ function render() {
         render();
       };
       row.appendChild(input);
+      if (packInput) row.appendChild(packInput);
       row.appendChild(delBtn);
       body.appendChild(row);
     });
@@ -844,6 +911,8 @@ document.getElementById('saveBtn').onclick = async () => {
 
   const hasData = CATEGORIES.some(cat => catSum(cat.code) > 0);
   if (!hasData) { await customAlert('Belum ada berat yang diisi.'); return; }
+  const missSave = missingPacksCategory();
+  if (missSave) { await customAlert('Isi jumlah pack untuk ' + missSave + ' dulu.'); return; }
 
   const key = 'timbangan-' + Date.now();
   const payload = { key, date: dateStr, customer: selectedCustomer, state: JSON.parse(JSON.stringify(state)), savedAt: new Date().toISOString(), status: 'ongoing' };
@@ -982,7 +1051,7 @@ async function loadHistoryList() {
     let totalKg = 0;
     CATEGORIES.forEach(cat => {
       if (cat.unit !== 'kg') return;
-      const vals = (item.state[cat.code] || []).map(parseNum).filter(v => !isNaN(v));
+      const vals = netValues(cat.code, item.state[cat.code]);
       totalKg += vals.reduce((a,b) => a+b, 0);
     });
     const div = document.createElement('div');
@@ -1043,12 +1112,26 @@ function buildSummaryText() {
 
   let totalKg = 0;
   CATEGORIES.forEach(cat => {
-    const values = state[cat.code].map(parseNum).filter(v => !isNaN(v));
+    const values = netValues(cat.code, state[cat.code]);
     if (values.length === 0) return;
     const sum = values.reduce((a,b) => a+b, 0);
     if (cat.unit === 'kg') totalKg += sum;
-    const breakdown = values.map(v => v.toFixed(2)).join('+');
-    lines.push(cat.code + ' (' + breakdown + ') = ' + sum.toFixed(2) + ' ' + cat.unit);
+    if (cat.tare) {
+      let totalPacks = 0;
+      const parts = [];
+      state[cat.code].forEach(str => {
+        const e = splitEntry(str);
+        const w = parseNum(e.w);
+        if (isNaN(w)) return;
+        const pk = parseInt(e.p, 10) || 0;
+        totalPacks += pk;
+        parts.push(w.toFixed(2) + '[' + pk + 'pk]');
+      });
+      lines.push(cat.code + ' (' + parts.join('+') + ') - potong ' + totalPacks + ' pack x ' + cat.tare + 'g = ' + sum.toFixed(2) + ' ' + cat.unit);
+    } else {
+      const breakdown = values.map(v => v.toFixed(2)).join('+');
+      lines.push(cat.code + ' (' + breakdown + ') = ' + sum.toFixed(2) + ' ' + cat.unit);
+    }
   });
 
   lines.push('');
@@ -1068,6 +1151,8 @@ document.getElementById('finishBtn').onclick = async () => {
 
   const hasData = CATEGORIES.some(cat => catSum(cat.code) > 0);
   if (!hasData) { await customAlert('Belum ada berat yang diisi.'); return; }
+  const missFin = missingPacksCategory();
+  if (missFin) { await customAlert('Isi jumlah pack untuk ' + missFin + ' dulu.'); return; }
 
   const text = buildSummaryText();
 
